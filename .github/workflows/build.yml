@@ -1,0 +1,97 @@
+name: Build Donkey Launcher (with game runtime)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Get Donkey files
+        uses: actions/checkout@v4
+        with:
+          path: donkey
+
+      - name: Get the game engine (open source, LGPL-3.0)
+        uses: actions/checkout@v4
+        with:
+          repository: PojavLauncherTeam/PojavLauncher
+          ref: v3_openjdk
+          submodules: recursive
+          path: engine
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+
+      - name: Get graphics layer (LTW)
+        run: |
+          cd engine/app_pojavlauncher/libs
+          wget -q https://github.com/PojavLauncherTeam/LTW/releases/latest/download/ltw-release.aar
+
+      - name: Get Java 8 runtime
+        uses: dawidd6/action-download-artifact@v9
+        with:
+          workflow: build.yml
+          path: engine/app_pojavlauncher/src/main/assets/components/jre
+          workflow_conclusion: success
+          repo: PojavLauncherTeam/android-openjdk-build-multiarch
+          branch: buildjre8
+          name: jre8-pojav
+
+      - name: Get Java 17 runtime
+        uses: dawidd6/action-download-artifact@v9
+        with:
+          workflow: build.yml
+          path: engine/app_pojavlauncher/src/main/assets/components/jre-new
+          workflow_conclusion: success
+          repo: PojavLauncherTeam/android-openjdk-build-multiarch
+          branch: buildjre17-21
+          name: jre17-pojav
+
+      - name: Get Java 21 runtime
+        uses: dawidd6/action-download-artifact@v9
+        with:
+          workflow: build.yml
+          path: engine/app_pojavlauncher/src/main/assets/components/jre-21
+          workflow_conclusion: success
+          repo: PojavLauncherTeam/android-openjdk-build-multiarch
+          branch: buildjre17-21
+          name: jre21-pojav
+
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.11" }
+
+      - name: Build helper jars
+        working-directory: engine
+        run: |
+          ./scripts/languagelist_updater.sh
+          gradle :jre_lwjgl3glfw:build --no-daemon
+
+      - name: Apply Donkey menu, look and auto-update
+        run: python3 donkey/patch.py engine ${{ github.repository }}
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+
+      - name: Build APK
+        working-directory: engine
+        env:
+          TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }}
+        run: |
+          gradle :app_pojavlauncher:assembleDebug -PappVersion=${TAG#v}
+          mkdir out
+          mv app_pojavlauncher/build/outputs/apk/debug/app_pojavlauncher-debug.apk out/DonkeyLauncher.apk
+
+      - uses: actions/upload-artifact@v4
+        with: { name: DonkeyLauncher-apk, path: engine/out/DonkeyLauncher.apk }
+
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: engine/out/DonkeyLauncher.apk
